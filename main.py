@@ -221,25 +221,39 @@ def metadata():
         "team_name": "Divyanshu Kumar",
         "team_members": ["Divyanshu Kumar"],
         "model": "gemini-1.5-flash",
-        "approach": "Context-grounded deterministic composer with Gemini 1.5 Flash as reasoning core. "
-                    "Merchant + trigger + category signals are fused into a single structured prompt. "
-                    "Suppression keys prevent duplicate sends. Fallback ensures uptime.",
-        "version": "1.0.0",
+        "approach": "Context-grounded deterministic composer with Gemini 1.5 Flash. "
+                    "Features include Hinglish code-mix, specificity anchoring, "
+                    "and auto-reply detection logic.",
+        "contact_email": "dk2907@gmail.com", # Placeholder
+        "version": "1.1.0",
+        "submitted_at": datetime.now(timezone.utc).isoformat()
     }
 
 
 @app.post("/v1/context")
 async def push_context(req: ContextRequest):
     stored_at = datetime.now(timezone.utc).isoformat()
-    result = ctx.upsert(
+    
+    # Versioning logic as per testing-brief.md §2.1
+    key = (req.scope, req.context_id)
+    existing = ctx.get_by_id(req.scope, req.context_id)
+    
+    if existing:
+        if existing["version"] > req.version:
+            return JSONResponse(
+                status_code=409,
+                content={"accepted": False, "reason": "stale_version", "current_version": existing["version"]}
+            )
+        if existing["version"] == req.version:
+            return {"accepted": True, "ack_id": f"ack_noop_{req.context_id}", "stored_at": stored_at, "note": "no_op: same version"}
+
+    ctx.upsert(
         scope=req.scope,
         context_id=req.context_id,
         version=req.version,
         payload=req.payload,
         delivered_at=req.delivered_at,
     )
-    if result == "no_op":
-        return {"accepted": True, "ack_id": f"ack_noop_{req.context_id}", "stored_at": stored_at, "note": "no_op: same or older version"}
 
     ack_id = f"ack_{req.scope}_{req.context_id}_{req.version}"
     logger.info(f"Context stored: scope={req.scope} id={req.context_id} v={req.version}")
@@ -290,16 +304,26 @@ async def tick(req: TickRequest):
 
             merchant_id = m_payload.get("identity", {}).get("id", merchant.get("context_id", "unknown"))
 
+            # Check for customer context if trigger has customer_id
+            customer_id = trigger_payload.get("customer_id")
+            customer_data = ctx.get_by_id("customer", customer_id) if customer_id else None
+
             # Compose message
             composed = compose_message(
                 merchant=merchant,
                 trigger=trigger,
                 category=cat_data,
+                customer=customer_data
             )
 
             actions.append({
+                "conversation_id": f"conv_{merchant_id}_{trigger_id}_{req.now.replace(':', '')}",
                 "merchant_id": merchant_id,
+                "customer_id": customer_id,
+                "send_as": composed.get("send_as", "vera"),
                 "trigger_id": trigger_id,
+                "template_name": f"vera_{trigger_payload.get('kind', 'generic')}_v1",
+                "template_params": [m_payload.get("identity", {}).get("name", "Merchant"), composed["body"][:20] + "..."],
                 "body": composed["body"],
                 "cta": composed.get("cta", "open_ended"),
                 "suppression_key": composed.get("suppression_key", f"{trigger_category}:{trigger_id}:{req.now[:7]}"),
@@ -348,6 +372,12 @@ async def reply(req: ReplyRequest):
             if raw.startswith("json"):
                 raw = raw[4:]
         result = json.loads(raw)
+        
+        # Handle "wait" action as per testing-brief §2.3
+        if result.get("action") == "wait":
+            if "wait_seconds" not in result:
+                result["wait_seconds"] = 1800  # Default 30 min
+        
         # Store Vera's reply in history too
         if result.get("action") == "send" and result.get("body"):
             ctx.add_turn(req.conversation_id, "vera", result["body"], req.turn_number + 1)
