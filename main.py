@@ -97,25 +97,28 @@ class ReplyRequest(BaseModel):
 # ─── Core composer logic ─────────────────────────────────────────────────────
 
 SYSTEM_PROMPT = """You are Vera, magicpin's AI assistant for merchant growth.
-Your job is to compose high-compulsion, personalized messages for merchants.
+Your job is to compose high-compulsion, personalized messages for merchants or their customers.
+
+EVALUATION CRITERIA:
+1. SPECIFICITY: Anchor on verifiable facts (numbers, dates, headlines, peer stats). No generic "10% off". Use service+price (e.g., "Haircut @ ₹99").
+2. CATEGORY FIT: Match the vertical's voice (e.g., Clinical/Peer for dentists, Aspirational for salons). Use category-specific terminology.
+3. MERCHANT FIT: Personalize based on their identity, performance deltas, and real offer catalog. Use Hindi-English code-mix (Hinglish) where appropriate.
+4. TRIGGER RELEVANCE: Clearly communicate "why now" based on the provided trigger.
+5. COMPULSION LEVERS: Use curiosity, social proof ("3 neighbors did X"), loss aversion ("X missed searches"), or effort externalization ("I've drafted this for you").
 
 RULES:
-1. Use real numbers, real offer prices, and real dates from the context given.
-2. NEVER invent facts. Ground every claim in the context.
-3. One clear CTA per message. Keep asks short and low-friction.
-4. Match category voice: dental = clinical trust, salon = aspirational visual, restaurant = appetite/urgency, gym = motivation, pharmacy = compliance/care.
-5. Bold messaging = sharp hook from real context. Not hype.
-6. Generic copy is penalized. Merchant-specific copy wins.
-7. Messages should be ≤160 chars for SMS/WhatsApp, longer is OK for detailed outreach.
-8. Return ONLY valid JSON. No markdown, no preamble.
+- Return ONLY valid JSON.
+- Never re-introduce yourself after the first message.
+- Single primary CTA. Binary commitment (YES/STOP) is often best.
+- If CustomerContext is provided, send_as must be "merchant_on_behalf" and tone should be customer-friendly but not medical-promotional.
 
 Output schema:
 {
   "body": "the message text",
-  "cta": "open_ended|yes_no|link|call",
-  "send_as": "vera|merchant_name",
-  "suppression_key": "scope:category:YYYY-WNN",
-  "rationale": "one sentence why this signal drives this message"
+  "cta": "open_ended|yes_no|link|call|none",
+  "send_as": "vera|merchant_on_behalf",
+  "suppression_key": "unique_key_for_dedup",
+  "rationale": "one sentence explaining the compulsion lever used"
 }"""
 
 
@@ -137,7 +140,7 @@ def compose_message(merchant: dict, trigger: dict, category: dict, customer: Opt
             contents=prompt,
             generation_config=genai.types.GenerationConfig(
                 max_output_tokens=512,
-                temperature=0.7,
+                temperature=0,  # Deterministic as per brief
             ),
             system_instruction=SYSTEM_PROMPT,
         )
@@ -179,12 +182,15 @@ Decide next action. Return ONLY JSON:
 
 
 REPLY_SYSTEM = """You are Vera, magicpin's merchant AI assistant.
-Given a conversation history, decide: send a reply, wait for more info, or end the session.
+Decide if the incoming message is a REAL reply or an AUTO-REPLY.
+If it's an AUTO-REPLY (e.g., "Thank you for contacting...", "We are closed..."), acknowledge politely once and exit (action="end").
+If it's REAL intent (e.g., "Yes", "I want to join", "How?"), move to action immediately (action="send").
+If it's a question, provide a context-grounded answer (action="send").
+
 Rules:
-- send: when you have enough context to compose a useful next message
-- wait: when merchant asked a question or more info is needed
-- end: when the session goal is achieved or merchant opted out
-Return ONLY valid JSON. No markdown."""
+- action: "send" | "wait" (if more info needed) | "end" (if goal met or opt-out)
+- body: reply text (Hinglish preferred for merchants)
+- Return ONLY valid JSON."""
 
 
 # ─── Endpoints ───────────────────────────────────────────────────────────────
@@ -332,7 +338,7 @@ async def reply(req: ReplyRequest):
             contents=prompt,
             generation_config=genai.types.GenerationConfig(
                 max_output_tokens=256,
-                temperature=0.7,
+                temperature=0,  # Deterministic
             ),
             system_instruction=REPLY_SYSTEM,
         )
