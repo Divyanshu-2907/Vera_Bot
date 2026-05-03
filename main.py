@@ -189,6 +189,11 @@ Return ONLY valid JSON. No markdown."""
 
 # ─── Endpoints ───────────────────────────────────────────────────────────────
 
+@app.get("/")
+def read_root():
+    return {"message": "Vera Bot is running. Visit /v1/metadata for details."}
+
+
 @app.get("/v1/healthz")
 def healthz():
     counts = ctx.counts()
